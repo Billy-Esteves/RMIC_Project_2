@@ -1,0 +1,160 @@
+=============================================================================================
+Lista todo
+=============================================================================================
+ - Pegar em todas as PLs e estudar os passos:
+    1 - Extrair dados de dispositivos ligados à rede (neste caso os
+    raspberry PIs do prof na rede DEI) com um MQTT broker
+    2 - Guardá-los em formato JSON
+    3 - Enviar para o meu computador
+    4 - Realizar o tipo de pré-processamento necessário
+    5 - Enviar para o InfluxDB
+    6 - Representar no Grafana
+
+
+ - Pesquisar como grarantir que o programa consegue reconectar-se se houver falha de rede
+
+    RSSI over time - gráfico (com aviso)
+    Devices per wi-fi channel - barras
+    Ping latency - gauge (com aviso)
+    SSIDs in use - tabela
+
+NOTA:
+    Ter em conta que a solução deve suportar pelo menos 3 dispositivos, mas deve ser modular
+e poder suportar mais.
+
+=============================================================================================
+Explicação teórica desde a coleta de dados até ao envio para a minha máquina:
+=============================================================================================
+
+    The overall goal requires the use of an MQTT system, where the machine responsible for
+data extraction acts as a Publisher, the receiving machine acts as a Subscriber, and a
+central MQTT Broker handles the routing of messages. The broker decouples the publisherand
+subscriber in space, time, and synchronization.
+
+    1. Data Extraction and Formatting (Publisher Function): A device connected to the local
+    network (often a Raspberry Pi in an IoT context) acts as the MQTT client/publisher.
+    This device must execute code (typically written in Python) to extract data from
+    connected devices or sensors (if using a GPIO interface) and then structure this raw
+    data into the specified JSON format payload.
+
+    2. Connection and Publishing: The MQTT publisher client initiates a connection to the
+    MQTT Broker, typically running Mosquitto. Once connected, the client publishes the JSON
+    payload to a specific topic (e.g., myHome/device/data).
+
+    3. Broker Routing: The broker receives the topic-tagged message. The broker’s role is to
+    filter all incoming messages and immediately distribute them to all clients that have
+    subscribed to that specific topic.
+
+    4. Reception (Subscriber Function): The "different machine" (acting as the subscriber
+    client) must maintain an open TCP connection to the broker. Because it previously
+    subscribed to the relevant topic, it receives the JSON payload routed by the broker.
+    The subscriber can then process, log, or store the received JSON data.
+
+=============================================================================================
+Passos práticos para a realização do trabalho
+=============================================================================================
+
+1. Broker Setup (e.g., on a Raspberry Pi)
+A Raspberry Pi can be used as the MQTT broker.
+
+    • Install Broker Software: Use the apt package manager to install the Mosquitto MQTT
+    broker and client libraries:
+    • You may also want to enable Mosquitto to run every time the Raspberry Pi boots:
+
+        sudo systemctl enable mosquitto.
+
+    • Enable Remote Access: By default, Mosquitto may only accept local connections. To
+    allow the Publisher and Subscriber clients (which are often on different machines/IPs)
+    to connect, the configuration file must be edited.
+
+Add the following lines to the end of the file at "/etc/mosquitto/mosquitto.conf" to allow
+incoming TCP connections on port 1883 from any interface, and to allow clients to connect
+without authentication (anonymous access):
+
+        listener 1883 0.0.0.0
+        allow_anonymous true
+
+    • Note: TCP port 1883 is the IANA reserved port for standard MQTT.
+    • Apply Changes: Restart the Mosquitto server to apply the configuration changes:
+    • Access/Connectivity: Ensure both the publisher and subscriber machines know the IP
+    address of the broker machine. If using the DEI network, first connect to Wi-Fi
+    SSID = DEI.
+
+
+2. Python Environment Setup (Publisher and Subscriber Machines)
+Both the device acting as the Publisher and the machine acting as the Subscriber need a
+Python environment configured with the appropriate libraries.
+    
+    • Install MQTT Library: The Eclipse Paho MQTT Python client library (paho-mqtt 2.1.0+)
+    is required for Python development.
+
+3. Python Code Files and Connection Logic
+Two main Python files are required: one for the publisher and one for the subscriber.
+
+    A. Publisher Code File (e.g., publisher.py)
+   __________________________________________________________________________________________
+  |                       |                                                                  |
+  | Step                  | Description & Code Component                                     |
+  |-----------------------|------------------------------------------------------------------|
+  | 1. Configuration      | Define the broker address and the communication topic.           |
+  |                       | These variables must be adapted to your specific setup.          |
+  |-----------------------|------------------------------------------------------------------|
+  | 2. Data Preparation   | (Implied step) Code must be written here to gather data and      |
+  |                       | serialize it into a JSON string payload (the message).           |
+  |-----------------------|------------------------------------------------------------------|
+  |                       | Use the paho.mqtt.publish module to send the message. The        |
+  | 3. Publishing         | example below uses publish.single(), which publishes one message |
+  |                       | and then disconnects cleanly.                                    |
+  --------------------------------------------------------------------------------------------
+
+  Code example:
+
+import paho.mqtt.publish as publish
+# (Implied: import json for formatting data)
+
+# 1. Configuration:
+MQTT_BROKER = "10.6.1.X" # Replace with the Broker's IP address
+MQTT_TOPIC = "network/device/telemetry" # <-- make sure it is follows professor naming advice
+
+# 2. Data Preparation:
+# device_data = {'id': 'device_01', 'temp': 22.5, 'status': 'online'}
+# json_payload = json.dumps(device_data) 
+json_payload = "{\"id\": \"device_01\", \"data\": \"...\"}" # Example string payload 
+
+# 3. Publishing:
+publish.single(MQTT_TOPIC, json_payload, hostname=MQTT_BROKER)
+
+    B. Subscriber Code File (e.g., subscriber.py)
+This file runs on the receiving machine, connects to the broker, and listens for messages on the specified topic.
+
+   __________________________________________________________________________________________
+  |                       |                                                                  |
+  | Step                  | Description & Code Component                                     |
+  |-----------------------|------------------------------------------------------------------|
+  | 1. Configuration      | Define the broker address and the communication topic, matching  |
+  |                       | the Publisher's settings.                                        |
+  |-----------------------|------------------------------------------------------------------|
+  |                       | Define a function (e.g., on_message_receive) that executes every |
+  | 2. Callback Function  | time a new message is received. This function prints or processes|
+  |                       | the received JSON payload.                                       |
+  |-----------------------|------------------------------------------------------------------|
+  |                       | Use the paho.mqtt.subscribe module to connect to the broker and  |
+  | 3. Subscribing        | listen. The subscribe.callback functionis ideal for continuous   |
+  |                       | listening.                                                       |
+  --------------------------------------------------------------------------------------------
+
+  Code example:
+
+import paho.mqtt.subscribe as subscribe
+
+MQTT_BROKER = "10.6.1.X" # Must match the Broker's IP
+MQTT_TOPIC = "network/device/telemetry" # Must match the Publisher's topic
+
+def on_message_receive(client, userdata, message):
+    # message.payload contains the JSON string data received
+    print("Received Topic: %s" % message.topic)
+    print("Received Payload (JSON): %s" % message.payload.decode()) 
+    # (Implied: Add code here to parse the JSON string and store the data)
+
+# Subscribe to the topic and use the callback function to handle messages
+subscribe.callback(on_message_receive, MQTT_TOPIC, hostname=MQTT_BROKER)
