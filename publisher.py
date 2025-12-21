@@ -15,11 +15,17 @@ import requests
 import time
 from datetime import datetime
 
+'''
 # MQTT broker details
 MQTT_BROKER_IP = "10.6.1.9"
 MQTT_BROKER_PORT = 1883
 MQTT_TOPIC = "joaoesteves/data"
-# TODO: Change to an actual valid topic
+'''
+
+# MQTT broker details - Web
+MQTT_BROKER_IP = "broker.emqx.io"
+MQTT_BROKER_PORT = 1883
+MQTT_TOPIC = "rmic_project_2/data"
 
 import platform
 import subprocess

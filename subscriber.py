@@ -2,14 +2,22 @@
 
 import datetime
 import json
+import paho.mqtt.publish as mqtt_publish
 import paho.mqtt.client as mqtt_subscribe
 from influxdb_client_3 import InfluxDBClient3, Point, flight_client_options
 import certifi
 
-# MQTT broker details
+'''
+# MQTT broker details - DEI
 MQTT_BROKER_IP = "10.6.1.9"
 MQTT_BROKER_PORT = 1883
 MQTT_TOPIC = "joaoesteves/data"
+'''
+
+# MQTT broker details - Web
+MQTT_BROKER_IP = "broker.emqx.io"
+MQTT_BROKER_PORT = 1883
+MQTT_TOPIC = "rmic_project_2/data"
 
 # Reading the CA certificate
 fh = open(certifi.where(), "r")
@@ -57,10 +65,9 @@ def on_message(client, userdata, msg):
         .tag("ssid", data['ssid'].replace(" ", "_"))  # replace spaces to avoid Grafana issues
         .field("rssi_quality", data['rssi_quality'])  # remove spaces from field names
         .field("channel", data['channel'])
-        .field("ping_latency_ms", data['ping_latency_ms'])  # make units explicit
+        .field("ping_latency_ms", float(data['ping_latency_ms']))  # make units explicit
         .time(data['timestamp'])
     )
-    write_client.write(p)
 
     print(f"Data writen:" + 
           f"\n Device ID: {data['device_ID']}" + 
@@ -69,6 +76,8 @@ def on_message(client, userdata, msg):
           f"\n Channel: {data['channel']}" + 
           f"\n Ping Latency: {data['ping_latency_ms']}" + 
           f"\n Timestamp: {data['timestamp']}\n")   
+    
+    write_client.write(p)
 
 # ----------------------------------------------------------------------
 
