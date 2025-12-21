@@ -1,103 +1,189 @@
 # Made by João Luís Palma Esteves, 202230550 - 11/2025
 
-import datetime
 import json
-import paho.mqtt.publish as mqtt_publish
-import paho.mqtt.client as mqtt_subscribe
-from influxdb_client_3 import InfluxDBClient3, Point, flight_client_options
+import threading
+import time
+from collections import deque
+from queue import Queue
+
 import certifi
+import paho.mqtt.client as mqtt
+from influxdb_client_3 import InfluxDBClient3, Point, flight_client_options
+from rich.console import Console
+from rich.layout import Layout
+from rich.panel import Panel
+from rich.prompt import Prompt
+from rich.table import Table
+from rich.live import Live
 
-'''
-# MQTT broker details - DEI
-MQTT_BROKER_IP = "10.6.1.9"
-MQTT_BROKER_PORT = 1883
-MQTT_TOPIC = "joaoesteves/data"
-'''
+# ---------------- MQTT CONFIG ----------------
+BROKER = "broker.emqx.io"
+PORT = 1883
 
-# MQTT broker details - Web
-MQTT_BROKER_IP = "broker.emqx.io"
-MQTT_BROKER_PORT = 1883
-MQTT_TOPIC = "rmic_project_2/data"
+DATA_TOPIC = "rmic_project_2/data"
+COMMAND_TOPIC = "rmic_project_2/server_commands"
+RESPONSE_TOPIC = "rmic_project_2/server_responses"
 
-# Reading the CA certificate
+# ---------------- INFLUXDB CONFIG ----------------
+DB_TOKEN = "VoA7N4WYvG6koNRVrji9-CEkFd9717qABAuLMFo7dk61U_RdR35QVC7EFMXawf5uPbMiaQhB8VFfFw3lsmafkA=="
+DB_ORG = "PL"
+DB_HOST = "https://us-east-1-1.aws.cloud2.influxdata.com"
+DB_DATABASE = "RMIC_PROJECT3"
+
 fh = open(certifi.where(), "r")
-cert = fh.read()    
+cert = fh.read()
 fh.close()
 
-# Defining the InfluxDB host
-DB_TOKEN = "VoA7N4WYvG6koNRVrji9-CEkFd9717qABAuLMFo7dk61U_RdR35QVC7EFMXawf5uPbMiaQhB8VFfFw3lsmafkA=="   # the INFLUXDB CLOUD TOKEN
-DB_ORG = "PL"		                                                                                    # the InfluxDB cloud organization
-DB_HOST = "https://us-east-1-1.aws.cloud2.influxdata.com"                                               # the InfluxDB cloud host url
-DB_DATABASE = "RMIC_PROJECT3"                                                                                    # the InfluxDB cloud bucket
+write_client = InfluxDBClient3(
+    host=DB_HOST,
+    token=DB_TOKEN,
+    database=DB_DATABASE,
+    org=DB_ORG,
+    flight_client_options=flight_client_options(tls_root_certs=cert)
+)
 
-write_client = InfluxDBClient3(host = DB_HOST, token = DB_TOKEN, database = DB_DATABASE, org =  DB_ORG, flight_client_options=flight_client_options(tls_root_certs=cert))
+# ---------------- STATE ----------------
+console = Console()
+known_devices = set()
+logs = deque(maxlen=20)
+selected_action = None
+selected_device = None
+input_queue = Queue()
 
-'''
-This is the callback function that the Paho MQTT client calls automatically
-whenever a connection to the broker is established (or re-established).
-'''
-def on_connect(client, userdata, flags, reason_code, properties):
-    # For paho-mqtt 2.0.0+, you need to have the properties parameter
-    if reason_code == 0:
-        print("Connected successfully to MQTT broker")
-    else:
-        print("Failed to connect, return code %d\n", reason_code)
+# ---------------- MQTT CALLBACKS ----------------
+def on_connect(client, userdata, flags, rc, properties):
+    client.subscribe(DATA_TOPIC)
+    client.subscribe(RESPONSE_TOPIC)
+    logs.append("✓ Connected to MQTT broker")
 
-    '''
-    client.subscribe() is outside the 'if' block not because it helps
-    reconnection, but because it's safe, simpler, and guarantees that
-    every time the client connects, it re-subscribes — regardless of
-    the connection result.
-    '''
-    # subscribe topic
-    client.subscribe(MQTT_TOPIC)
-
-# The callback for when a PUBLISH message is received from the server.
 def on_message(client, userdata, msg):
+    try:
+        payload = json.loads(msg.payload.decode())
 
-    payload = msg.payload.decode("utf-8")
+        if msg.topic == DATA_TOPIC:
+            device = payload.get("device_ID", "unknown")
+            known_devices.add(device)
+            logs.append(
+                f"[DATA] {device}: RSSI={payload.get('rssi_quality')} "
+                f"Ping={payload.get('ping_latency_ms')}"
+            )
 
-    data = json.loads(payload)
+            # Write to InfluxDB
+            p = (
+                Point("My_Data")
+                .tag("device", device)
+                .tag("ssid", payload.get("ssid", "unknown").replace(" ", "_"))
+                .field("rssi_quality", payload.get("rssi_quality"))
+                .field("channel", payload.get("channel"))
+                .field("ping_latency_ms", float(payload.get("ping_latency_ms", 0)))
+                .time(payload.get("timestamp"))
+            )
+            write_client.write(p)
 
-    p = (
-        Point("My_Data")  # rename measurement to something descriptive
-        .tag("device", data['device_ID'])
-        .tag("ssid", data['ssid'].replace(" ", "_"))  # replace spaces to avoid Grafana issues
-        .field("rssi_quality", data['rssi_quality'])  # remove spaces from field names
-        .field("channel", data['channel'])
-        .field("ping_latency_ms", float(data['ping_latency_ms']))  # make units explicit
-        .time(data['timestamp'])
+        elif msg.topic == RESPONSE_TOPIC:
+            device = payload.get("device", "unknown")
+            status = payload.get("status", "UNKNOWN")
+            logs.append(f"[STATUS] {device}: {status}")
+
+
+    except Exception as e:
+        logs.append(f"[ERROR] Invalid payload: {e}")
+
+# ---------------- MQTT CLIENT ----------------
+mqtt_client = mqtt.Client(callback_api_version=mqtt.CallbackAPIVersion.VERSION2)
+mqtt_client.on_connect = on_connect
+mqtt_client.on_message = on_message
+mqtt_client.connect(BROKER, PORT)
+mqtt_client.loop_start()
+
+# ---------------- UI HELPERS ----------------
+def make_control_panel():
+    table = Table.grid(padding=1)
+    table.add_column(style="bold cyan")
+    table.add_column()
+
+    table.add_row("1️⃣ Action", selected_action or "[dim]Waiting…[/]")
+    table.add_row("2️⃣ Device", selected_device or "[dim]Not selected[/]")
+    table.add_row(
+        "3️⃣ Status",
+        "[green]Ready[/]" if selected_action and selected_device else "[yellow]Incomplete[/]"
+    )
+    table.add_row(
+        "Devices",
+        ", ".join(known_devices) if known_devices else "[dim]No devices discovered[/]"
     )
 
-    print(f"Data writen:" + 
-          f"\n Device ID: {data['device_ID']}" + 
-          f"\n SSID: {data['ssid']}" + 
-          f"\n RSSI Quality: {data['rssi_quality']}" + 
-          f"\n Channel: {data['channel']}" + 
-          f"\n Ping Latency: {data['ping_latency_ms']}" + 
-          f"\n Timestamp: {data['timestamp']}\n")   
-    
-    write_client.write(p)
+    return Panel(table, title="Control Panel", border_style="cyan")
 
-# ----------------------------------------------------------------------
+def make_log_panel():
+    return Panel(
+        "\n".join(logs) or "[dim]Waiting for messages...[/]",
+        title="MQTT Messages",
+        border_style="green"
+    )
 
-# Create an MQTT client instance
-# For paho-mqtt 2.0.0+, you need to set callback_api_version.
-client = mqtt_subscribe.Client(callback_api_version=mqtt_subscribe.CallbackAPIVersion.VERSION2)
+# ---------------- INPUT THREAD ----------------
+def input_loop():
+    global selected_action, selected_device
 
-# set callback function on connecting
-client.on_connect = on_connect
+    while True:
+        if not selected_action:
+            choice = Prompt.ask(
+                "Choose action",
+                choices=["status", "pause", "resume", "back"],
+                default="status"
+            )
+            if choice != "back":
+                selected_action = choice
 
-# set callback function on new message received
-client.on_message = on_message
+        elif not selected_device:
+            if not known_devices:
+                logs.append("⚠ No devices discovered yet")
+                time.sleep(1)
+                selected_action = None
+                continue
 
-# Connect to MQTT broker
-client.connect(MQTT_BROKER_IP, MQTT_BROKER_PORT)
+            choice = Prompt.ask(
+                "Choose device",
+                choices=list(known_devices) + ["back"]
+            )
 
+            if choice == "back":
+                selected_action = None
+            else:
+                selected_device = choice
+
+        else:
+            command = {
+                "device": selected_device,
+                "command": selected_action
+            }
+            mqtt_client.publish(COMMAND_TOPIC, json.dumps(command))
+            logs.append(f"[CMD] Sent '{selected_action}' to {selected_device}")
+
+            selected_action = None
+            selected_device = None
+
+# ---------------- UI LOOP ----------------
+def tui_loop():
+    layout = Layout()
+    layout.split(
+        Layout(name="upper", size=8),
+        Layout(name="lower")
+    )
+
+    with Live(layout, refresh_per_second=10, screen=False):
+        while True:
+            layout["upper"].update(make_control_panel())
+            layout["lower"].update(make_log_panel())
+            time.sleep(0.1)
+
+# ---------------- RUN ----------------
 try:
-    # Use client.loop_forever() if you don't want to write any further
-    # code. It blocks the code forever to check for data.
-    # Use client.loop_start() if you want to write any more code here
-    client.loop_forever()
+    threading.Thread(target=input_loop, daemon=True).start()
+    tui_loop()
 except KeyboardInterrupt:
-    print("MQTT subscribing stopped by user.")
+    console.print("\nExiting...")
+finally:
+    mqtt_client.loop_stop()
+    mqtt_client.disconnect()
