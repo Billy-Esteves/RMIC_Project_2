@@ -11,9 +11,8 @@
 #include <time.h>
 
 // Wi-Fi credentials
-// Tarouca: MEO-7FC700
-#define WIFI_SSID "MEO-7FC700"
-#define WIFI_PASSWORD "29HOME2020"
+#define WIFI_SSID "Network-SSID"
+#define WIFI_PASSWORD "Network-Password"
 
 // MQTT Broker - Web (broker.emqx.io)
 // Web broker: broker.emqx.io
